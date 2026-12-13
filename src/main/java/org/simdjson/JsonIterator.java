@@ -16,11 +16,18 @@ class JsonIterator {
     private final TapeBuilder tapeBuilder;
     private final BitIndexes indexer;
     private final boolean[] isArray;
+    private final int maxDepth;
 
     JsonIterator(BitIndexes indexer, byte[] stringBuffer, int capacity, int maxDepth, int padding) {
+        // Rejected before the root slot is added, so that the depth stacks can never end up empty or negative.
+        if (maxDepth < 0 || maxDepth == Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("maxDepth must be between 0 and " + (Integer.MAX_VALUE - 1) + ": " + maxDepth);
+        }
         this.indexer = indexer;
-        this.isArray = new boolean[maxDepth];
-        this.tapeBuilder = new TapeBuilder(capacity, maxDepth, padding, stringBuffer);
+        this.maxDepth = maxDepth;
+        // Index 0 is reserved for the document root, so maxDepth nested containers need maxDepth + 1 slots.
+        this.isArray = new boolean[maxDepth + 1];
+        this.tapeBuilder = new TapeBuilder(capacity, maxDepth + 1, padding, stringBuffer);
     }
 
     JsonValue walkDocument(byte[] buffer, int len) {
@@ -41,7 +48,7 @@ class JsonIterator {
                 }
                 if (buffer[indexer.peek()] == '}') {
                     indexer.advance();
-                    tapeBuilder.visitEmptyObject();
+                    visitEmptyObject(depth);
                     state = DOCUMENT_END;
                 } else {
                     state = OBJECT_BEGIN;
@@ -53,7 +60,7 @@ class JsonIterator {
                 }
                 if (buffer[indexer.peek()] == ']') {
                     indexer.advance();
-                    tapeBuilder.visitEmptyArray();
+                    visitEmptyArray(depth);
                     state = DOCUMENT_END;
                 } else {
                     state = ARRAY_BEGIN;
@@ -68,6 +75,7 @@ class JsonIterator {
         while (state != DOCUMENT_END) {
             if (state == OBJECT_BEGIN) {
                 depth++;
+                checkDepth(depth);
                 isArray[depth] = false;
                 tapeBuilder.visitObjectStart(depth);
 
@@ -89,7 +97,7 @@ class JsonIterator {
                     case '{' -> {
                         if (buffer[indexer.peek()] == '}') {
                             indexer.advance();
-                            tapeBuilder.visitEmptyObject();
+                            visitEmptyObject(depth);
                             state = OBJECT_CONTINUE;
                         } else {
                             state = OBJECT_BEGIN;
@@ -98,7 +106,7 @@ class JsonIterator {
                     case '[' -> {
                         if (buffer[indexer.peek()] == ']') {
                             indexer.advance();
-                            tapeBuilder.visitEmptyArray();
+                            visitEmptyArray(depth);
                             state = OBJECT_CONTINUE;
                         } else {
                             state = ARRAY_BEGIN;
@@ -143,6 +151,7 @@ class JsonIterator {
 
             if (state == ARRAY_BEGIN) {
                 depth++;
+                checkDepth(depth);
                 isArray[depth] = true;
                 tapeBuilder.visitArrayStart(depth);
                 tapeBuilder.incrementCount(depth);
@@ -155,7 +164,7 @@ class JsonIterator {
                     case '{' -> {
                         if (buffer[indexer.peek()] == '}') {
                             indexer.advance();
-                            tapeBuilder.visitEmptyObject();
+                            visitEmptyObject(depth);
                             state = ARRAY_CONTINUE;
                         } else {
                             state = OBJECT_BEGIN;
@@ -164,7 +173,7 @@ class JsonIterator {
                     case '[' -> {
                         if (buffer[indexer.peek()] == ']') {
                             indexer.advance();
-                            tapeBuilder.visitEmptyArray();
+                            visitEmptyArray(depth);
                             state = ARRAY_CONTINUE;
                         } else {
                             state = ARRAY_BEGIN;
@@ -202,5 +211,23 @@ class JsonIterator {
     void reset() {
         tapeBuilder.reset();
         Arrays.fill(isArray, false);
+    }
+
+    private void checkDepth(int depth) {
+        if (depth > maxDepth) {
+            throw new JsonParsingException("The JSON document exceeds the maximum depth of " + maxDepth + ".");
+        }
+    }
+
+    // Empty containers are written directly to the tape instead of being pushed onto the depth stacks,
+    // but they still count towards the depth limit, so that it cannot be exceeded by nesting them.
+    private void visitEmptyObject(int depth) {
+        checkDepth(depth + 1);
+        tapeBuilder.visitEmptyObject();
+    }
+
+    private void visitEmptyArray(int depth) {
+        checkDepth(depth + 1);
+        tapeBuilder.visitEmptyArray();
     }
 }
